@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 
-import { BALRUN_VERSION, Ballerina } from "../src/node";
+import { BALRUN_VERSION, Ballerina, VirtualNet } from "../src/node";
 import { MemFS } from "../src/core/memfs";
 
 import type {
@@ -69,6 +69,18 @@ describe("Ballerina", () => {
 
 		await ballerina.run("main.bal");
 		expect(core.calls[0]?.options?.colors).toBe(false);
+	});
+
+	it("overrides the network for one run", async () => {
+		const net = new VirtualNet();
+		const override = new VirtualNet();
+		const { ballerina, core } = createBallerina({ net });
+
+		await ballerina.run("main.bal", { net: override });
+		await ballerina.run("main.bal");
+
+		expect(core.calls[0]?.options?.net).toBe(override);
+		expect(core.calls[1]?.options?.net).toBe(net);
 	});
 
 	it("passes environment defaults and per-run overrides to the core", async () => {
