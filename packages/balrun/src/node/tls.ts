@@ -30,13 +30,15 @@ const bunCiphers: Record<string, string> = {
 	TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384: "ECDHE-RSA-AES256-GCM-SHA384",
 	TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: "ECDHE-ECDSA-CHACHA20-POLY1305",
 	TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: "ECDHE-RSA-CHACHA20-POLY1305",
-	TLS_RSA_WITH_AES_128_GCM_SHA256: "AES128-GCM-SHA256",
-	TLS_RSA_WITH_AES_256_GCM_SHA384: "AES256-GCM-SHA384",
 };
 
 function cipherName(name: string) {
 	if (!/^TLS_[A-Z0-9_]+$/.test(name))
 		throw new NetError("EINVAL", `Unsupported TLS cipher: ${name}`);
+	if (name.startsWith("TLS_RSA_WITH_"))
+		throw new NetError("ENOTSUP", `Static RSA key exchange is not supported: ${name}`);
+	if (name.startsWith("TLS_DH_") || name.startsWith("TLS_DHE_"))
+		throw new NetError("ENOTSUP", `Finite-field DH key exchange is not supported: ${name}`);
 	const cipher = process.versions.bun ? bunCiphers[name] : name;
 	if (!cipher) throw new NetError("ENOTSUP", `Unsupported TLS cipher on Bun: ${name}`);
 	// OpenSSL ignores unknown ciphers in a list.

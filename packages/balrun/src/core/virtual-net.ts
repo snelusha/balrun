@@ -121,7 +121,6 @@ interface DatagramSink {
 }
 
 export interface VirtualNetOptions {
-	/** Includes ephemeral UDP bindings. */
 	onBind?: (address: Endpoint & { protocol: "tcp" | "udp" }) => void;
 }
 
@@ -163,9 +162,15 @@ class VirtualSession implements NetSession {
 		return { ...resource, close };
 	}
 
-	private bound<T extends Listener | Connection>(protocol: "tcp" | "udp", socket: T): T {
+	private bound<T extends Listener | Connection>(
+		protocol: "tcp" | "udp",
+		socket: T,
+		signal?: AbortSignal,
+	): T {
 		try {
 			this.network.onBind?.({ protocol, ...socket.local });
+			signal?.throwIfAborted();
+			if (this.stopped) throw closed();
 			return socket;
 		} catch (error) {
 			socket.close();
@@ -219,11 +224,7 @@ class VirtualSession implements NetSession {
 				incoming.end();
 			},
 		};
-		if (!listener.push(peer, ACCEPT_BACKLOG)) {
-			this.network.tcp.remove(local);
-			throw new NetError("ECONNREFUSED", key(remote));
-		}
-		return this.own({
+		const client = this.own<Connection>({
 			local,
 			remote,
 			read: (size, signal) => incoming.read(size, signal),
@@ -234,6 +235,12 @@ class VirtualSession implements NetSession {
 				outgoing.end();
 			},
 		});
+		this.bound("tcp", client, signal);
+		if (!listener.push(peer, ACCEPT_BACKLOG)) {
+			client.close();
+			throw new NetError("ECONNREFUSED", key(remote));
+		}
+		return client;
 	}
 
 	async resolvePacketAddr(options: SocketOptions) {
@@ -247,7 +254,8 @@ class VirtualSession implements NetSession {
 	async dialPacket(options: SocketOptions, signal: AbortSignal, bind?: Endpoint) {
 		signal.throwIfAborted();
 		const peer = this.address(options);
-		return this.packet(resolve(bind ?? { host: "", port: 0 }, peer.host === "::1" ? 6 : 4), peer);
+		const local = resolve(bind ?? { host: "", port: 0 }, peer.host === "::1" ? 6 : 4);
+		return this.bound("udp", this.packet(local, peer), signal);
 	}
 
 	private packet(address: Endpoint, remote?: Endpoint): Connection {

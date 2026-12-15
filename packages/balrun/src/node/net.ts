@@ -55,35 +55,41 @@ function send(
 	signal: AbortSignal,
 	size: number,
 	write: (done: (err?: Error | null) => void) => void,
+	pending?: Set<(error: Error) => void>,
 ) {
 	return new Promise<void>((resolve, reject) => {
 		signal.throwIfAborted();
-		// The host owns the queued bytes even if the caller stops waiting.
-		const abort = () => reject(interruptedWrite(signal.reason, size));
+		const abort = () => done(interruptedWrite(signal.reason, size));
+		const done = (error?: unknown) => {
+			pending?.delete(done);
+			signal.removeEventListener("abort", abort);
+			if (error) reject(error);
+			else resolve();
+		};
+		pending?.add(done);
 		signal.addEventListener("abort", abort, { once: true });
 		try {
-			write((error) => {
-				signal.removeEventListener("abort", abort);
-				if (error) reject(error);
-				else resolve();
-			});
+			write(done);
 		} catch (error) {
-			signal.removeEventListener("abort", abort);
-			reject(error);
+			done(error);
 		}
 	});
 }
 
 function stream(socket: Socket): Connection {
 	const reader = new StreamReader();
+	let failed = false;
 	socket.on("data", (chunk: Buffer) => {
 		socket.pause();
 		reader.push(chunk);
 	});
-	socket.on("error", (error) => reader.fail(error));
+	socket.on("error", (error) => {
+		failed = true;
+		reader.fail(error);
+	});
 	socket.once("end", () => reader.end());
 	socket.once("close", () => {
-		if (!socket.readableEnded) reader.close();
+		if (!failed && !socket.readableEnded) reader.close();
 	});
 	return {
 		local: endpoint(socket.address() as AddressInfo),
@@ -233,15 +239,21 @@ class NodeSession implements NetSession {
 		if (this.stopped) throw closed();
 		const socket = createSocket(isIP(target.host) === 6 ? "udp6" : "udp4");
 		const inbox = new PacketInbox();
+		const pending = new Set<(error: Error) => void>();
 		let closing = false;
-		const close = () => {
-			if (closing) return;
+		const finish = () => {
 			closing = true;
 			inbox.close();
+			// Node skips send callbacks when closed during peer lookup.
+			for (const done of pending) done(closed());
+		};
+		const close = () => {
+			if (closing) return;
+			finish();
 			socket.close();
 		};
 		this.track(socket, close);
-		socket.once("close", () => inbox.close());
+		socket.once("close", finish);
 		socket.on("error", (error) => inbox.push(error, UDP_QUEUE_LIMIT));
 		socket.on("message", (data, peer) =>
 			inbox.push({ data, peer: endpoint(peer) }, UDP_QUEUE_LIMIT),
@@ -259,11 +271,18 @@ class NodeSession implements NetSession {
 				local: endpoint(socket.address()),
 				remote: signal ? target : undefined,
 				read: (size, abort) => inbox.read(size, abort),
-				write: (data, abort, peer) =>
-					send(abort, data.byteLength, (done) => {
-						if (peer) socket.send(data, peer.port, peer.host, done);
-						else socket.send(data, done);
-					}),
+				write: (data, abort, peer) => {
+					if (closing) return Promise.reject(closed());
+					return send(
+						abort,
+						data.byteLength,
+						(done) => {
+							if (peer) socket.send(data, peer.port, peer.host, done);
+							else socket.send(data, done);
+						},
+						peer ? pending : undefined,
+					);
+				},
 				close,
 			};
 		} catch (error) {
@@ -285,6 +304,9 @@ async function ready(
 		await once(target, event, {
 			signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
 		});
+	} catch (error) {
+		if (controller.signal.aborted) throw controller.signal.reason;
+		throw error;
 	} finally {
 		target.off("close", onClose);
 	}

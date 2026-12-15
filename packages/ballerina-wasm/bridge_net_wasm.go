@@ -25,7 +25,13 @@ func socketAddr(v js.Value, proto string) net.Addr {
 
 func socketError(err error) error {
 	var e js.Error
-	if errors.As(err, &e) && e.Get("code").String() == "ERR_SOCKET_CLOSED" {
+	if !errors.As(err, &e) {
+		return err
+	}
+	if e.Type() != js.TypeObject && e.Type() != js.TypeFunction {
+		return errors.New("JavaScript error: " + e.Value.String())
+	}
+	if e.Get("code").String() == "ERR_SOCKET_CLOSED" {
 		return net.ErrClosed
 	}
 	return err

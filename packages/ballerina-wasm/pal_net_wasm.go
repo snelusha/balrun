@@ -75,7 +75,8 @@ func netCall(proxy js.Value, method, proto, network, address string, args ...any
 	default:
 		return js.Undefined(), net.UnknownNetworkError(network)
 	}
-	return callMethod(proxy, method, append([]any{options}, args...)...)
+	v, err := callMethod(proxy, method, append([]any{options}, args...)...)
+	return v, socketError(err)
 }
 
 func dialSocket(ctx context.Context, proxy js.Value, method, proto, network, address, local string, tls js.Value) (net.Conn, error) {

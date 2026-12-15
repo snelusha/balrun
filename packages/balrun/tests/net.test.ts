@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, it } from "bun:test";
+import { afterEach, beforeEach, describe, it, spyOn } from "bun:test";
 import assert from "node:assert/strict";
+import { Socket as DatagramSocket } from "node:dgram";
 import { readFileSync } from "node:fs";
+import { Socket } from "node:net";
 
 import { NetError, NodeNet, VirtualNet } from "../src/node";
 
@@ -133,7 +135,125 @@ for (const Transport of [NodeNet, VirtualNet]) {
 	});
 }
 
+it("rejects outstanding UDP peer writes when the socket closes during lookup", async () => {
+	const net = new NodeNet().createSession();
+	const socket = await net.listenPacket(loopback);
+	const send = spyOn(DatagramSocket.prototype, "send").mockImplementation(() => {});
+	const controller = new AbortController();
+	const remove = spyOn(controller.signal, "removeEventListener");
+	try {
+		const writes = [1, 2].map((byte) =>
+			socket.write(Uint8Array.of(byte), controller.signal, socket.local),
+		);
+		socket.close();
+		await Promise.all(writes.map((write) => assert.rejects(write, { code: "ERR_SOCKET_CLOSED" })));
+		assert.equal(remove.mock.calls.length, writes.length);
+	} finally {
+		remove.mockRestore();
+		send.mockRestore();
+		net.close();
+	}
+});
+
+it("rejects with the closed-socket error when the session closes during setup", async () => {
+	const net = new NodeNet().createSession();
+	const listening = net.listen({ host: "", port: 0, family: 4 });
+	const binding = net.listenPacket(loopback);
+	net.close();
+	await assert.rejects(listening, { name: "NetError", code: "ERR_SOCKET_CLOSED" });
+	await assert.rejects(binding, { name: "NetError", code: "ERR_SOCKET_CLOSED" });
+});
+
+it("preserves buffered bytes and the original TCP error after close", async () => {
+	const net = new NodeNet().createSession();
+	const connect = spyOn(Socket.prototype, "connect");
+	try {
+		const listener = await net.listen(loopback);
+		const client = await net.dial({ ...loopback, ...listener.local }, signal);
+		const socket = connect.mock.results[0]?.value;
+		assert.ok(socket instanceof Socket);
+		const reset = new Error("ECONNRESET");
+		const closed = new Promise<void>((resolve) => socket.once("close", () => resolve()));
+		socket.emit("data", Buffer.from([42]));
+		socket.destroy(reset);
+		await closed;
+		assert.equal((await client.read(1, signal))?.data[0], 42);
+		await assert.rejects(client.read(1, signal), (error) => error === reset);
+		client.close();
+		await assert.rejects(client.read(1, signal), { code: "ERR_SOCKET_CLOSED" });
+	} finally {
+		connect.mockRestore();
+		net.close();
+	}
+});
+
 describe("VirtualNet", () => {
+	it("reports ephemeral TCP and UDP client bindings", async () => {
+		const bindings: unknown[] = [];
+		const net = new VirtualNet({ onBind: (address) => bindings.push(address) }).createSession();
+		try {
+			const listener = await net.listen(loopback);
+			const target = { ...loopback, ...listener.local };
+			const tcp = await net.dial(target, signal);
+			const udp = await net.dialPacket(target, signal);
+			assert.deepEqual(bindings, [
+				{ protocol: "tcp", ...listener.local },
+				{ protocol: "tcp", ...tcp.local },
+				{ protocol: "udp", ...udp.local },
+			]);
+		} finally {
+			net.close();
+		}
+	});
+
+	it.each(["throws", "aborts"])("rolls back client bindings when onBind %s", async (mode) => {
+		const local = { host: loopback.host, port: 12345 };
+		let controller: AbortController | undefined;
+		const net = new VirtualNet({
+			onBind({ port }) {
+				if (!controller || port !== local.port) return;
+				const error = new Error("Binding rejected");
+				if (mode === "throws") throw error;
+				controller.abort(error);
+			},
+		}).createSession();
+		try {
+			const listener = await net.listen(loopback);
+			const target = { ...loopback, ...listener.local };
+			for (const method of ["dial", "dialPacket"] as const) {
+				controller = new AbortController();
+				await assert.rejects(net[method](target, controller.signal, local), /Binding rejected/);
+			}
+			controller = undefined;
+			await net.dialPacket(target, signal, local);
+			const client = await net.dial(target, signal, local);
+			const peer = await listener.accept();
+			await client.write(Uint8Array.of(42), signal);
+			assert.equal((await peer.read(1, signal))?.data[0], 42);
+		} finally {
+			net.close();
+		}
+	});
+
+	it("rejects client bindings when onBind closes the session", async () => {
+		let client: NetSession | undefined;
+		const network = new VirtualNet({ onBind: () => client?.close() });
+		const server = network.createSession();
+		const listener = await server.listen(loopback);
+		const target = { ...loopback, ...listener.local };
+		try {
+			client = network.createSession();
+			await assert.rejects(client.dial(target, signal), { code: "ERR_SOCKET_CLOSED" });
+			client = network.createSession();
+			await assert.rejects(client.dialPacket(target, signal), { code: "ERR_SOCKET_CLOSED" });
+			const accepting = listener.accept().then(() => "accepted");
+			const timeout = new Promise((resolve) => setTimeout(resolve, 20, "pending"));
+			assert.equal(await Promise.race([accepting, timeout]), "pending");
+		} finally {
+			server.close();
+		}
+	});
+
 	it("isolates networks and session lifetimes", async () => {
 		const network = new VirtualNet();
 		const server = network.createSession();
@@ -242,6 +362,24 @@ describe("TLS", () => {
 			/Unsupported TLS cipher/,
 		);
 		await assert.rejects(net.listen(loopback, { ...config, ciphers: ["TLS_UNKNOWN_INVALID"] }));
+	});
+
+	it("rejects static RSA and finite-field DH key exchange but allows ECDHE", async () => {
+		const ecdhe = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256";
+		const listener = await net.listen(loopback, { ...config, ciphers: [ecdhe] });
+		for (const [cipher, message] of [
+			["TLS_RSA_WITH_AES_128_GCM_SHA256", /Static RSA/],
+			["TLS_RSA_WITH_AES_256_GCM_SHA384", /Static RSA/],
+			["TLS_DH_RSA_WITH_AES_128_GCM_SHA256", /Finite-field DH/],
+			["TLS_DHE_RSA_WITH_AES_128_GCM_SHA256", /Finite-field DH/],
+		] as const) {
+			const options = { ...config, ciphers: [ecdhe, cipher] };
+			await assert.rejects(net.listen(loopback, options), message);
+			await assert.rejects(
+				net.dial({ ...loopback, ...listener.local }, signal, undefined, options),
+				message,
+			);
+		}
 	});
 
 	it("enforces TLS 1.2 cipher restrictions", async () => {

@@ -9,6 +9,23 @@ import (
 	"time"
 )
 
+func TestSocketRejection(t *testing.T) {
+	for _, reason := range []js.Value{js.Null(), js.Undefined(), js.ValueOf("offline")} {
+		t.Run(reason.String(), func(t *testing.T) {
+			proxy := js.Global().Get("Object").New()
+			reject := js.FuncOf(func(js.Value, []js.Value) any {
+				return js.Global().Get("Promise").Call("reject", reason)
+			})
+			defer reject.Release()
+			proxy.Set("accept", reject)
+			_, err := (&bridgeListener{proxy: proxy}).Accept()
+			if err == nil || err.Error() != "JavaScript error: "+reason.String() {
+				t.Fatalf("unexpected rejection: %v", err)
+			}
+		})
+	}
+}
+
 func TestPartialWrite(t *testing.T) {
 	for _, tc := range []struct {
 		name string
