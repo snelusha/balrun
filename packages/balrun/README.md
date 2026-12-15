@@ -188,6 +188,24 @@ const env = new Map([["GREETING", "hello"]]);
 await new Ballerina({ fs: new NodeFS(), env }).run("main.bal");
 ```
 
+### `net`
+
+`net` controls TCP and UDP. Node.js and Bun default to `NodeNet`, which uses the host network even with `MemFS` and supports TLS and mutual TLS. Bun cannot enforce custom TLS 1.3 cipher lists, so `NodeNet` rejects them on Bun.
+
+Browsers default to a private `VirtualNet` per run. It supports in-memory loopback only, without external connections or TLS.
+
+Share a `VirtualNet` to connect runtimes:
+
+```ts
+import { Ballerina, MemFS, VirtualNet } from "@snelusha/balrun";
+
+const net = new VirtualNet();
+const server = new Ballerina({ net, fs: new MemFS({ "main.bal": serverSource }) });
+const client = new Ballerina({ net, fs: new MemFS({ "main.bal": clientSource }) });
+```
+
+Use `new VirtualNet({ onBind })` to detect when a socket binds. JavaScript clients can call `await net.connect(host, port)` to open a TCP connection. Each run closes only its own sockets.
+
 ### HTTP services
 
 Node.js and Bun bind Ballerina HTTP listeners to a local socket. Browsers cannot bind sockets; use `dispatchHttpRequest` to forward requests to the running service instead. `onListenerReady` provides the listener address in either environment.
