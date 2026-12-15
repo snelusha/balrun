@@ -59,6 +59,7 @@ func stop(_ js.Value, args []js.Value) any {
 }
 
 type platformOptions struct {
+	net                   js.Value
 	httpListenerTransport js.Value
 	os                    js.Value
 }
@@ -89,6 +90,7 @@ func parsePlatformOptions(value js.Value) platformOptions {
 		return platformOptions{httpListenerTransport: js.Undefined(), os: js.Undefined()}
 	}
 	return platformOptions{
+		net:                   value.Get("net"),
 		httpListenerTransport: value.Get("httpListenerTransport"),
 		os:                    value.Get("os"),
 	}
@@ -175,7 +177,7 @@ func run(_ js.Value, args []js.Value) any {
 		}
 
 		cwd := getWorkingDir(fsys, runPath)
-		pal := newPal(cwd, fsys, stdout, stderr, signals, opts.platform.httpListenerTransport, opts.platform.os)
+		pal := newPal(cwd, fsys, stdout, stderr, signals, opts.platform)
 		rt := runtime.NewRuntime(pal, result.Project().Environment().TypeEnv())
 		if !activeRunContext.setRuntime(signalSource, rt) {
 			fmt.Fprintln(stderr, "error: failed to register the Ballerina runtime")
