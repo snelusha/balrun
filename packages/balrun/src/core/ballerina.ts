@@ -45,6 +45,7 @@ export class Ballerina {
 			stdout: options.stdout,
 			stderr: options.stderr,
 			env: options.env,
+			net: options.net,
 		};
 	}
 
