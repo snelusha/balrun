@@ -1,5 +1,6 @@
 import type { Fs } from "./fs";
 import type { HTTPDispatchRequest, HTTPListenerReady, HTTPListenerResponse } from "./http-listener";
+import type { NetTransport } from "./net";
 import type { Environment } from "./os";
 
 export type StreamWriter = {
@@ -12,6 +13,8 @@ export interface BallerinaRunOptions {
 	stdout?: StreamWriter;
 	stderr?: StreamWriter;
 	onListenerReady?: (listener: HTTPListenerReady) => void;
+	/** TCP and UDP transport */
+	net?: NetTransport;
 	/** Environment exposed to Ballerina when running in a browser. */
 	env?: Environment;
 }

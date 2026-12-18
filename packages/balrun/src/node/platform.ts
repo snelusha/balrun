@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { NodeFS } from "./fs";
 import { nodeHTTPServer } from "./http-server";
+import { NodeNet } from "./net";
 import { NodeOSPlatform } from "./os";
 
 import type { Platform } from "../core/platform";
@@ -16,6 +17,7 @@ export function nodePlatform(wasm: URL): Platform {
 			return readFile(path).then((b) => new Uint8Array(b.buffer, b.byteOffset, b.byteLength));
 		},
 		defaultFS: () => new NodeFS(),
+		createNet: () => new NodeNet().createSession(),
 		createOS: () => new NodeOSPlatform(),
 		httpServer: nodeHTTPServer,
 	};

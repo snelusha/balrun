@@ -7,6 +7,7 @@ import type { WasmSource } from "./core/bridge";
 
 export * from "./core/index";
 export { NodeFS } from "./node/fs";
+export { NodeNet } from "./node/net";
 
 export const bundledWasmUrl: URL = new URL("./ballerina.wasm", import.meta.url);
 

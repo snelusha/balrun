@@ -4,6 +4,7 @@
 	"scripts": {
 		"build": "bun scripts/build.ts",
 		"clean": "git clean -xdf .turbo dist",
+		"test": "GOOS=js GOARCH=wasm go test -exec=\"bun '$(go env GOROOT)/lib/wasm/wasm_exec_node.js'\" .",
 		"typecheck": "bun check"
 	},
 	"devDependencies": {

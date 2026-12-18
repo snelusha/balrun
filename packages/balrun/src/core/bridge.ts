@@ -15,6 +15,7 @@ import type {
 	HTTPListenerResponse,
 	HTTPListenerTransport,
 } from "./http-listener";
+import type { NetSession } from "./net";
 import type { OSPlatform } from "./os";
 import type { Platform } from "./platform";
 
@@ -22,6 +23,7 @@ export type WasmSource = string | URL | Response | PromiseLike<Response>;
 
 interface WasmPlatform {
 	httpListenerTransport: HTTPListenerTransport;
+	net: NetSession;
 	os: OSPlatform;
 }
 
@@ -53,6 +55,7 @@ export class WasmBridge implements BallerinaCore {
 
 	private onListenerReady: ((listener: HTTPListenerReady) => void) | undefined;
 	private activeRun = false;
+	private net?: NetSession;
 
 	private readonly platform: Platform;
 	private readonly httpListenerTransport: HTTPListenerTransport;
@@ -85,14 +88,16 @@ export class WasmBridge implements BallerinaCore {
 		if (path.startsWith("/") && !proxy.supportsAbsolutePaths)
 			return Promise.reject(new Error("[balrun]: filesystem does not support absolute run paths."));
 		if (this.activeRun) return Promise.reject(new Error("[balrun]: a run is already active."));
-		const { onListenerReady, ...runOptions } = options ?? {};
+		const { onListenerReady, net, ...runOptions } = options ?? {};
 		this.activeRun = true;
 		this.onListenerReady = onListenerReady;
 		try {
+			this.net = net ? net.createSession() : this.platform.createNet();
 			return await this.exports.run(proxy, path, {
 				...runOptions,
 				platform: {
 					httpListenerTransport: this.httpListenerTransport,
+					net: this.net,
 					os: this.platform.createOS(runOptions.env),
 				},
 			});
@@ -100,11 +105,20 @@ export class WasmBridge implements BallerinaCore {
 			this.activeRun = false;
 			this.onListenerReady = undefined;
 			this.clearScheduledTimeouts();
+			this.closeNet();
 		}
 	}
 
 	stop(mode: BallerinaStopMode): boolean {
-		return this.exports.stop(mode);
+		const stopped = this.exports.stop(mode);
+		if (stopped && mode === "immediate") this.closeNet();
+		return stopped;
+	}
+
+	private closeNet() {
+		const session = this.net;
+		this.net = undefined;
+		session?.close();
 	}
 
 	dispatchHttpRequest(request: HTTPDispatchRequest): Promise<HTTPListenerResponse> {
